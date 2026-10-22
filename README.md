@@ -45,7 +45,7 @@ journalctl -u sshguard -f
 
 ## 构建和发布 v0.0.2
 
-使用 Go 1.25.5 构建 Linux amd64 静态文件：
+使用 Go 1.27.3 构建 Linux amd64 静态文件：
 
 ```bash
 mkdir -p dist/v0.0.2

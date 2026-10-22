@@ -1,6 +1,6 @@
 module github.com/flyinsky2004/sshguard
 
-go 1.25.5
+go 1.27.3
 
 require github.com/nxadm/tail v1.4.11
 
