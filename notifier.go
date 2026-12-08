@@ -132,8 +132,8 @@ func buildLoginText(ev *SSHEvent, extra loginNotice) string {
 	if extra.NewKey {
 		b.WriteString("\n标记: 新公钥指纹")
 	}
-	if extra.NewKey && extra.Fingerprint != "" {
-		fmt.Fprintf(&b, "\n指纹: <code>%s</code>", escapeHTML(limitText(extra.Fingerprint, 128)))
+	if extra.Fingerprint != "" {
+		fmt.Fprintf(&b, "\n公钥指纹: <code>%s</code>", escapeHTML(limitText(extra.Fingerprint, 128)))
 	}
 	return b.String()
 }

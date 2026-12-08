@@ -100,6 +100,66 @@ func TestLoginTextMarksNovelty(t *testing.T) {
 	}
 }
 
+func TestLoginTextShowsFingerprintWithoutNovelty(t *testing.T) {
+	ev := &SSHEvent{
+		Timestamp:  time.Unix(100, 0),
+		User:       "root",
+		SourceIP:   "192.0.2.5",
+		SourcePort: "22",
+		AuthMethod: "publickey",
+	}
+	text := buildLoginText(ev, loginNotice{Fingerprint: "SHA256:abc"})
+	if !strings.Contains(text, "公钥指纹") || !strings.Contains(text, "SHA256:abc") {
+		t.Fatalf("fingerprint was not shown without novelty: %q", text)
+	}
+	if strings.Contains(text, "新公钥指纹") {
+		t.Fatalf("novelty marker appeared with novelty off: %q", text)
+	}
+}
+
+func TestDedupKeyIsFixedLengthDigest(t *testing.T) {
+	ev := sshlog.Event{
+		Kind:   sshlog.KindFailed,
+		PID:    7,
+		User:   "root",
+		IP:     netip.MustParseAddr("192.0.2.5"),
+		Port:   22,
+		Method: "password",
+		At:     time.Unix(100, 0),
+	}
+	long := strings.Repeat("A", 8192)
+	key := dedupKey(ev, logfeed.Record{Line: long})
+	if len(key) != 64 {
+		t.Fatalf("dedup key length = %d, want fixed 64-char digest", len(key))
+	}
+	if other := dedupKey(ev, logfeed.Record{Line: long + "B"}); other == key {
+		t.Fatal("different raw records produced the same dedup key")
+	}
+}
+
+func TestInvalidKeyRequiresPairingFields(t *testing.T) {
+	valid := sshlog.Event{
+		Kind: sshlog.KindInvalidUser,
+		PID:  7,
+		User: "root",
+		IP:   netip.MustParseAddr("192.0.2.5"),
+		Port: 22,
+	}
+	if _, ok := invalidKeyFor(valid); !ok {
+		t.Fatal("complete invalid-user event was not pairable")
+	}
+	noPort := valid
+	noPort.Port = 0
+	if _, ok := invalidKeyFor(noPort); ok {
+		t.Fatal("invalid-user event without source port was pairable")
+	}
+	noUser := valid
+	noUser.User = ""
+	if _, ok := invalidKeyFor(noUser); ok {
+		t.Fatal("invalid-user event without account was pairable")
+	}
+}
+
 func TestFail2banTextIsStructured(t *testing.T) {
 	event := fail2ban.Event{
 		At:   time.Unix(100, 0),

@@ -12,6 +12,8 @@ SSHGuard 在本机观察 SSH、Fail2ban 与管理员指定的配置文件，通�
 
 默认保持已有安装原先的通知体验：失败告警、本地状态、退出通知、文件观察和 Fail2ban 观察都需要显式启用。
 
+**源码功能与发布资产的区别：** 本仓库源码包含上述新增集成能力；`install.sh` 目前仍指向现有 `v0.0.2` release 标签，通过安装脚本下载的二进制不包含本分支新增功能。只有从本分支源码构建，或发布包含这些改动的新版本并同步更新安装脚本后，安装出的程序才会具备这些能力。
+
 ## 安装与更新
 
 预编译文件支持 Linux amd64。需要 root 权限、systemd、Telegram Bot Token 和 Chat ID。
@@ -57,7 +59,7 @@ sudo bash install.sh --update --binary /path/to/sshguard
 
 日志源有效时，`OpenSSH Accepted` 行是每条 SSH 连接成功通知的唯一依据。Unix Socket 仍然接受 PAM 事件，但不会为同一次连接再发第二条成功通知，也不使用 IP + 用户 + 时间的近似匹配把密钥指纹补到 PAM 事件上。日志文件从当前末尾开始读取，journal 使用 `--lines=0`，不重放历史登录。
 
-同一事件的重复日志行有短时、有界的去重保护；去重键包含事件类型、精确 PID、来源地址与端口、时间以及原始记录文本。重复投递通常在同一时刻成对出现，因此在很短的窗口内被抑制；不同时间或不同记录内容的密码提交不会被合并成一次。
+同一事件的重复日志行有短时、有界的去重保护；去重键包含事件类型、精确 PID、来源地址与端口、时间以及原始记录文本的固定长度摘要。重复投递通常在同一时刻成对出现，因此在很短的窗口内被抑制；不同时间或不同记录内容的密码提交不会被合并成一次。
 
 ## 认证失败告警
 
@@ -70,9 +72,9 @@ sudo bash install.sh --update --binary /path/to/sshguard
 
 `SSHGUARD_ALERT_AFTER_FAILURES=true` 时，成功通知会附带同一账号/IP 在窗口内的失败次数。
 
-`SSHGUARD_ALERT_NOVELTY=true` 时，成功通知会标记新的来源网段和日志中可读的新公钥指纹；首次观测值只作为基线。基线文件为状态目录中的 `authpolicy-baseline.json`，目录权限必须为私有。
+成功通知会显示日志中可读的公钥指纹（如果存在），与该指纹是否已经见过无关。`SSHGUARD_ALERT_NOVELTY=true` 时，成功通知还会额外标记新的来源网段和新公钥指纹；首次观测值只作为基线。基线文件为状态目录中的 `authpolicy-baseline.json`，目录权限必须为私有。
 
-OpenSSH 通常会先写 `Invalid user`，再写 `Failed password for invalid user`。程序会消费配对行，避免同一次无效账号尝试通知两次，也不会把只有 `Invalid user` 的事件标成密码失败。单次密码失败会明确显示为密码认证失败。
+OpenSSH 通常会先写 `Invalid user`，再写 `Failed password for invalid user`。程序会短暂保留需要推送的 `Invalid user` 通知，用紧随其后的配对行携带的具体认证方法补全后只发送一次；单独到达的通知到期后仍会发送，后续真实密码失败继续按策略计数。不会把只有 `Invalid user` 的事件标成密码失败，单次密码失败会明确显示为密码认证失败。
 
 ## 本地会话与历史
 
@@ -93,18 +95,21 @@ sudo SSHGUARD_LOCAL_STATE=true /opt/SSHGuard/sshguard -history -limit 100
 
 ## 配置文件变更监控
 
-`SSHGUARD_WATCH_PATHS` 是以逗号分隔的绝对路径或 glob。启用后只报告文件名和变更类型（新增/修改/删除），不读取或发送文件内容。示例：
+`SSHGUARD_WATCH_PATHS` 是以逗号分隔的绝对路径或 glob。启用后，程序会在本地读取匹配文件的内容计算有界摘要（最多前 1 MiB）并比较元数据，以判断新增/修改/删除。通知消息只包含文件路径和变更类型，不会发送文件内容、摘要或权限信息。示例：
 
 ```bash
 SSHGUARD_WATCH_PATHS=/etc/ssh/sshd_config,/etc/ssh/sshd_config.d/*.conf
 ```
 
-服务单元默认 `ProtectHome=yes`，`/root` 与 `/home` 下的路径对服务不可见。若要监控这些位置，管理员需要通过 systemd drop-in 显式开放只读路径，例如：
+服务单元默认 `ProtectHome=yes`。systemd 会把 `/home`、`/root` 和 `/run/user` 隐藏为空目录，`ReadOnlyPaths=` 无法把已经被隐藏的路径重新开放。要监控这些位置，需要把 `ProtectHome` 改为 `tmpfs`，并且只用 `BindReadOnlyPaths=` 绑定必须监控的目录，例如：
 
 ```ini
 [Service]
-ReadOnlyPaths=/root/.ssh
+ProtectHome=tmpfs
+BindReadOnlyPaths=/root/.ssh
 ```
+
+`ProtectHome=tmpfs` 用只读空 tmpfs 覆盖这些目录，`BindReadOnlyPaths` 再把指定路径以只读方式绑定进服务的 mount namespace。原因与完整语义见 systemd.exec 官方文档：<https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#ProtectHome=>
 
 安装器不会自动添加此类读取权限。
 

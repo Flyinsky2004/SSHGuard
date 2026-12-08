@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -46,14 +48,23 @@ type daemon struct {
 	policy *authpolicy.Policy
 	dedup  *eventDeduper
 
-	lastFailureUsers map[string]string
+	pendingMu      sync.Mutex
+	pendingInvalid map[invalidNoticeKey]*pendingInvalidNotice
 }
+
+const (
+	pendingInvalidTTL  = 2 * time.Second
+	maxPendingInvalid  = 256
+	pendingInvalidTick = 500 * time.Millisecond
+)
+
+var errSocketStopped = errors.New("socket 事件源已停止")
 
 func newDaemon(cfg *Config) *daemon {
 	return &daemon{
-		cfg:              cfg,
-		fatalCh:          make(chan error, 1),
-		lastFailureUsers: make(map[string]string),
+		cfg:            cfg,
+		fatalCh:        make(chan error, 1),
+		pendingInvalid: make(map[invalidNoticeKey]*pendingInvalidNotice),
 	}
 }
 
@@ -78,6 +89,9 @@ func (d *daemon) start() error {
 	}
 	if err := d.startPolicy(); err != nil {
 		log.Printf("认证告警不可用，相关功能降级: %v", err)
+	}
+	if d.policy != nil {
+		go d.sweepPendingInvalid()
 	}
 	if err := d.startAuthSource(); err != nil {
 		return err
@@ -111,7 +125,7 @@ func (d *daemon) wait() int {
 		d.shutdown()
 		return 0
 	case err := <-d.fatalCh:
-		log.Printf("认证日志源已终止，退出以便 systemd 重启: %v", err)
+		log.Printf("事件源已终止，退出以便 systemd 重启: %v", err)
 		d.shutdown()
 		return 1
 	}
@@ -136,6 +150,7 @@ func (d *daemon) shutdown() {
 	d.storeMu.Unlock()
 
 	if d.notifier != nil {
+		d.flushPendingInvalid()
 		if d.started {
 			d.enqueue(buildStatusText("离线"))
 		}
@@ -188,8 +203,12 @@ func resolveAuthSource(cfg *Config) (authSource, error) {
 				return authSource{}, errors.New("未找到可用的认证日志文件 (auth.log/secure)")
 			}
 		}
-		if _, err := os.Stat(path); err != nil {
+		info, err := os.Stat(path)
+		if err != nil {
 			return authSource{}, fmt.Errorf("指定的认证日志不可用 %s: %w", path, err)
+		}
+		if !info.Mode().IsRegular() {
+			return authSource{}, fmt.Errorf("指定的认证日志不是普通文件 %s", path)
 		}
 		return authSource{kind: "file", path: path}, nil
 	case "journal":
@@ -198,7 +217,7 @@ func resolveAuthSource(cfg *Config) (authSource, error) {
 		}
 		return authSource{kind: "journal"}, nil
 	case "auto":
-		if cfg.LogPath != "" && fileExists(cfg.LogPath) {
+		if cfg.LogPath != "" && regularFileExists(cfg.LogPath) {
 			return authSource{kind: "file", path: cfg.LogPath}, nil
 		}
 		if path := detectExistingLogPath(); path != "" {
@@ -215,16 +234,19 @@ func resolveAuthSource(cfg *Config) (authSource, error) {
 
 func detectExistingLogPath() string {
 	for _, path := range []string{"/var/log/auth.log", "/var/log/secure"} {
-		if fileExists(path) {
+		if regularFileExists(path) {
 			return path
 		}
 	}
 	return ""
 }
 
-func fileExists(path string) bool {
+// regularFileExists accepts only a regular file. os.Stat follows symlinks, so
+// a symlink to a regular file is fine; directories, FIFOs, devices and other
+// special files are rejected so a source is never selected by accident.
+func regularFileExists(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
+	return err == nil && info.Mode().IsRegular()
 }
 
 func (d *daemon) startAuthSource() error {
@@ -238,41 +260,47 @@ func (d *daemon) startAuthSource() error {
 			return fmt.Errorf("日志模式需要认证日志源: %w", err)
 		}
 		log.Printf("无法启用认证日志源，继续使用 PAM 通知: %v", err)
+		d.closeLocalState("认证日志源未启动，活跃快照不再可信")
 		return nil
 	}
 
-	emit := d.handleLogRecord
-	report := d.handleSourceReport
+	// Mark the source active before it can deliver any report. A source that
+	// terminates immediately reports false afterwards; storing true after the
+	// start call would overwrite that report and wrongly keep PAM successes
+	// suppressed.
+	d.logActive.Store(true)
+
+	var startErr error
 	switch src.kind {
 	case "file":
-		if err := logfeed.StartFile(d.ctx, src.path, emit, report); err != nil {
-			if d.cfg.Mode == "log" {
-				return fmt.Errorf("启动认证日志文件源失败: %w", err)
-			}
-			log.Printf("认证日志文件源不可用，继续使用 PAM 通知: %v", err)
-			return nil
-		}
-		log.Printf("认证日志源: 文件 %s", src.path)
+		startErr = logfeed.StartFile(d.ctx, src.path, d.handleLogRecord, d.handleSourceReport)
 	case "journal":
-		if err := logfeed.StartJournal(d.ctx, sshdJournalFilters(), emit, report); err != nil {
-			if d.cfg.Mode == "log" {
-				return fmt.Errorf("启动认证 journal 日志源失败: %w", err)
-			}
-			log.Printf("认证 journal 日志源不可用，继续使用 PAM 通知: %v", err)
-			return nil
-		}
-		log.Printf("认证日志源: systemd journal")
+		startErr = logfeed.StartJournal(d.ctx, sshdJournalFilters(), d.handleLogRecord, d.handleSourceReport)
 	default:
-		return fmt.Errorf("未知的认证日志源: %s", src.kind)
+		startErr = fmt.Errorf("未知的认证日志源: %s", src.kind)
+	}
+	if startErr != nil {
+		d.logActive.Store(false)
+		if d.cfg.Mode == "log" {
+			return fmt.Errorf("启动认证日志源失败: %w", startErr)
+		}
+		log.Printf("认证日志源不可用，继续使用 PAM 通知: %v", startErr)
+		d.closeLocalState("认证日志源启动失败，活跃快照不再可信")
+		return nil
 	}
 
-	d.logActive.Store(true)
+	switch src.kind {
+	case "file":
+		log.Printf("认证日志源: 文件 %s", src.path)
+	case "journal":
+		log.Printf("认证日志源: systemd journal")
+	}
 	return nil
 }
 
 func sshdJournalFilters() []string {
-	// journalctl ANDs matches joined by "+", so this selects any of the three
-	// OpenSSH server program names that sshlog understands.
+	// journalctl combines matches inside a group with AND and separates OR
+	// groups with "+", so this selects any of the three program names.
 	return []string{"_COMM=sshd", "+", "_COMM=sshd-session", "+", "_COMM=sshd-auth"}
 }
 
@@ -318,7 +346,21 @@ func (d *daemon) startSocket() error {
 	}
 	d.listener = listener
 	go func() {
-		for ev := range events {
+		for {
+			ev, ok := <-events
+			if !ok {
+				// The listener only closes its channel on an Accept error. If
+				// this was not part of our own shutdown, mirror the original
+				// loop: stop the daemon so systemd can restart it.
+				if d.ctx.Err() == nil {
+					log.Printf("Socket 事件源已停止，退出以便 systemd 重启")
+					select {
+					case d.fatalCh <- errSocketStopped:
+					default:
+					}
+				}
+				return
+			}
 			d.handlePAMEvent(ev)
 		}
 	}()
@@ -358,7 +400,10 @@ func dedupKey(ev sshlog.Event, record logfeed.Record) string {
 	if ev.IP.IsValid() {
 		ip = ev.IP.Unmap().String()
 	}
-	return strings.Join([]string{
+	// Hash the whole identity so the dedup map only holds a fixed-length
+	// digest, never the original log line.
+	h := sha256.New()
+	for _, field := range []string{
 		ev.Kind,
 		strconv.Itoa(ev.PID),
 		ip,
@@ -368,7 +413,11 @@ func dedupKey(ev sshlog.Event, record logfeed.Record) string {
 		ev.KeyFingerprint,
 		strconv.FormatInt(ev.At.UnixNano(), 10),
 		raw,
-	}, "\x1f")
+	} {
+		h.Write([]byte(field))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (d *daemon) handleSSHEvent(ev sshlog.Event) {
@@ -376,11 +425,6 @@ func (d *daemon) handleSSHEvent(ev sshlog.Event) {
 
 	var decision authpolicy.Decision
 	if d.policy != nil {
-		if ev.Kind == sshlog.KindFailed || ev.Kind == sshlog.KindInvalidUser {
-			if user := d.rememberFailureUser(ev); user != "" {
-				ev.User = user
-			}
-		}
 		var err error
 		decision, err = d.policy.Observe(authpolicy.Attempt{
 			At:             ev.At,
@@ -401,26 +445,175 @@ func (d *daemon) handleSSHEvent(ev sshlog.Event) {
 	switch ev.Kind {
 	case sshlog.KindAccepted:
 		d.notifyLogin(ev, decision)
-	case sshlog.KindFailed, sshlog.KindInvalidUser:
+	case sshlog.KindInvalidUser:
+		if decision.NotifyFailure {
+			d.holdInvalidNotice(ev, decision)
+		}
+	case sshlog.KindFailed:
+		// authpolicy returns a zero Decision when it absorbs a failed line
+		// into the preceding invalid-user event. Complete that held notice
+		// with the concrete method instead of sending a second message.
+		if d.policy != nil && decision.FailureCount == 0 && decision.FailureWindow == 0 {
+			if d.completeInvalidNotice(ev) {
+				return
+			}
+		}
 		if decision.NotifyFailure {
 			d.notifyFailure(ev, decision)
 		}
 	}
 }
 
-func (d *daemon) rememberFailureUser(ev sshlog.Event) string {
-	if !ev.IP.IsValid() {
-		return ev.User
+// invalidNoticeKey mirrors the fields authpolicy uses to absorb the follow-up
+// Failed password line: same sshd PID, source IP and port, and account.
+type invalidNoticeKey struct {
+	pid  int
+	ip   string
+	port uint16
+	user string
+}
+
+type pendingInvalidNotice struct {
+	ev       sshlog.Event
+	decision authpolicy.Decision
+	expires  time.Time
+}
+
+func invalidKeyFor(ev sshlog.Event) (invalidNoticeKey, bool) {
+	if !ev.IP.IsValid() || ev.Port == 0 || ev.User == "" || len(ev.User) > 256 {
+		return invalidNoticeKey{}, false
 	}
-	key := ev.IP.Unmap().String()
-	if ev.User != "" {
-		if len(d.lastFailureUsers) >= 4096 {
-			d.lastFailureUsers = make(map[string]string)
+	addr := ev.IP.Unmap()
+	if addr.Zone() != "" {
+		addr = addr.WithZone("")
+	}
+	return invalidNoticeKey{
+		pid:  ev.PID,
+		ip:   addr.String(),
+		port: ev.Port,
+		user: ev.User,
+	}, true
+}
+
+// holdInvalidNotice keeps a push-worthy invalid-user notice briefly so the
+// immediately following failed line can supply the concrete method. The map is
+// bounded and expiry is swept by one shared goroutine, never one per event.
+func (d *daemon) holdInvalidNotice(ev sshlog.Event, decision authpolicy.Decision) {
+	key, ok := invalidKeyFor(ev)
+	if !ok {
+		// Without pairing fields the notice cannot be completed later.
+		d.notifyFailure(ev, decision)
+		return
+	}
+
+	var evicted []*pendingInvalidNotice
+	d.pendingMu.Lock()
+	if old, exists := d.pendingInvalid[key]; exists {
+		delete(d.pendingInvalid, key)
+		evicted = append(evicted, old)
+	}
+	if len(d.pendingInvalid) >= maxPendingInvalid {
+		if oldest := d.takeOldestPendingLocked(); oldest != nil {
+			evicted = append(evicted, oldest)
 		}
-		d.lastFailureUsers[key] = ev.User
-		return ev.User
 	}
-	return d.lastFailureUsers[key]
+	d.pendingInvalid[key] = &pendingInvalidNotice{
+		ev:       ev,
+		decision: decision,
+		expires:  time.Now().Add(pendingInvalidTTL),
+	}
+	d.pendingMu.Unlock()
+
+	for _, notice := range evicted {
+		d.notifyFailure(notice.ev, notice.decision)
+	}
+}
+
+func (d *daemon) takeOldestPendingLocked() *pendingInvalidNotice {
+	var (
+		oldestKey invalidNoticeKey
+		oldest    *pendingInvalidNotice
+	)
+	for key, notice := range d.pendingInvalid {
+		if oldest == nil || notice.expires.Before(oldest.expires) {
+			oldestKey, oldest = key, notice
+		}
+	}
+	if oldest != nil {
+		delete(d.pendingInvalid, oldestKey)
+	}
+	return oldest
+}
+
+func (d *daemon) completeInvalidNotice(failed sshlog.Event) bool {
+	key, ok := invalidKeyFor(failed)
+	if !ok {
+		return false
+	}
+	d.pendingMu.Lock()
+	notice, ok := d.pendingInvalid[key]
+	if ok {
+		delete(d.pendingInvalid, key)
+	}
+	d.pendingMu.Unlock()
+	if !ok {
+		return false
+	}
+
+	completed := notice.ev
+	if failed.Method != "" {
+		completed.Method = failed.Method
+	}
+	if !failed.At.IsZero() {
+		completed.At = failed.At
+	}
+	d.notifyFailure(completed, notice.decision)
+	return true
+}
+
+// sweepPendingInvalid is the single timer for held notices. A lone Invalid
+// user line that never gets a paired failed line is sent when it expires.
+func (d *daemon) sweepPendingInvalid() {
+	ticker := time.NewTicker(pendingInvalidTick)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case now := <-ticker.C:
+			d.flushExpiredInvalid(now)
+		}
+	}
+}
+
+func (d *daemon) flushExpiredInvalid(now time.Time) {
+	var expired []*pendingInvalidNotice
+	d.pendingMu.Lock()
+	for key, notice := range d.pendingInvalid {
+		if !now.Before(notice.expires) {
+			expired = append(expired, notice)
+			delete(d.pendingInvalid, key)
+		}
+	}
+	d.pendingMu.Unlock()
+
+	for _, notice := range expired {
+		d.notifyFailure(notice.ev, notice.decision)
+	}
+}
+
+func (d *daemon) flushPendingInvalid() {
+	d.pendingMu.Lock()
+	all := make([]*pendingInvalidNotice, 0, len(d.pendingInvalid))
+	for key, notice := range d.pendingInvalid {
+		all = append(all, notice)
+		delete(d.pendingInvalid, key)
+	}
+	d.pendingMu.Unlock()
+
+	for _, notice := range all {
+		d.notifyFailure(notice.ev, notice.decision)
+	}
 }
 
 func (d *daemon) notifyLogin(ev sshlog.Event, decision authpolicy.Decision) {
@@ -437,9 +630,9 @@ func (d *daemon) notifyLogin(ev sshlog.Event, decision authpolicy.Decision) {
 		RecentFailures:     decision.RecentFailures,
 		NewNetwork:         decision.NewNetwork,
 		NewKey:             decision.NewKey,
-	}
-	if d.cfg.AlertNovelty {
-		extra.Fingerprint = ev.KeyFingerprint
+		// The fingerprint is a public value already present in the log; show
+		// it whenever available. Novelty only adds the "new key" marker.
+		Fingerprint: ev.KeyFingerprint,
 	}
 	d.enqueue(buildLoginText(login, extra))
 }
@@ -659,7 +852,7 @@ func buildFileChangeText(change fileaudit.Change) string {
 			"变更: %s\n"+
 			"时间: %s",
 		escapeHTML(serverIdent),
-		escapeHTML(limitText(sanitizeText(filepath.Base(change.Path)), 128)),
+		escapeHTML(limitText(sanitizeText(change.Path), 256)),
 		escapeHTML(kind),
 		change.At.Format("2006-01-02 15:04:05"),
 	)
@@ -673,10 +866,19 @@ func (d *daemon) startFail2ban() error {
 
 	source := mode
 	if mode == "auto" {
-		if fileExists(d.cfg.Fail2banLog) {
+		if regularFileExists(d.cfg.Fail2banLog) {
 			source = "file"
 		} else {
 			source = "journal"
+		}
+	}
+	if source == "file" {
+		info, statErr := os.Stat(d.cfg.Fail2banLog)
+		if statErr != nil {
+			return fmt.Errorf("Fail2ban 文件源不可用: %w", statErr)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("Fail2ban 文件源不是普通文件: %s", d.cfg.Fail2banLog)
 		}
 	}
 
