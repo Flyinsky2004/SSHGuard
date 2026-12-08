@@ -46,11 +46,11 @@ var (
 	// journald MESSAGE values occasionally keep this form.
 	embeddedPrefixRe = regexp.MustCompile(`^(sshd(?:-session|-auth)?)\[(\d+)\]: +(.*)$`)
 
-	acceptedRe = regexp.MustCompile(`^Accepted +(\S+) +for +(\S+) +from +(\S+) +port +(\d+)(?: +(ssh\d)(?::(.*))?)?`)
+	acceptedRe = regexp.MustCompile(`^Accepted +(\S+) +for +(\S+) +from +(\S+) +port +(\d+)(?: +(ssh\d)(?::(.*))?)?\s*$`)
 
-	failedRe = regexp.MustCompile(`^Failed +(\S+) +for +(invalid user +)?(\S+) +from +(\S+) +port +(\d+)`)
+	failedRe = regexp.MustCompile(`^Failed +(\S+) +for +(invalid user +)?(\S+) +from +(\S+) +port +(\d+)(?: +|$)`)
 
-	invalidUserRe = regexp.MustCompile(`^Invalid user +(\S+) +from +(\S+) +port +(\d+)`)
+	invalidUserRe = regexp.MustCompile(`^Invalid user +(\S+) +from +(\S+) +port +(\d+)(?: +|$)`)
 
 	// Only recognizable SHA256/MD5 fields are kept; surrounding descriptions
 	// (key type, comments, miscellaneous trailing text) are dropped.
@@ -63,6 +63,8 @@ var (
 		{re: regexp.MustCompile(`^Disconnected from (\S+) port (\d+)\s*$`), ip: 1, port: 2},
 		{re: regexp.MustCompile(`^Received disconnect from user (\S+) (\S+) port (\d+):`), user: 1, ip: 2, port: 3},
 		{re: regexp.MustCompile(`^Received disconnect from (\S+) port (\d+):`), ip: 1, port: 2},
+		{re: regexp.MustCompile(`^Connection closed by user (\S+) (\S+) port (\d+)\s*$`), user: 1, ip: 2, port: 3},
+		{re: regexp.MustCompile(`^Connection reset by user (\S+) (\S+) port (\d+)\s*$`), user: 1, ip: 2, port: 3},
 	}
 )
 

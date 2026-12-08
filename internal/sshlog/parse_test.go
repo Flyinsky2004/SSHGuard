@@ -204,6 +204,16 @@ func TestParseDisconnect(t *testing.T) {
 			line: "Jan 22 10:15:30 h sshd[1]: Received disconnect from 198.51.100.8 port 2222:11: disconnected by user",
 			ip:   "198.51.100.8", port: 2222,
 		},
+		{
+			name: "connection closed by authenticated user",
+			line: "Jan 22 10:15:30 h sshd-session[1]: Connection closed by user alice 192.0.2.10 port 54321",
+			user: "alice", ip: "192.0.2.10", port: 54321,
+		},
+		{
+			name: "connection reset by authenticated user",
+			line: "Jan 22 10:15:30 h sshd-session[1]: Connection reset by user bob 198.51.100.11 port 6000",
+			user: "bob", ip: "198.51.100.11", port: 6000,
+		},
 	}
 
 	for _, tc := range tests {
@@ -232,6 +242,13 @@ func TestIgnoredLines(t *testing.T) {
 		"2026-09-25T02:48:45Z h sshd[1]: Connection closed by invalid user bob 192.0.2.10 port 54321 [preauth]",
 		"2026-09-25T02:48:45Z h sshd[1]: Postponed publickey for alice from 192.0.2.10 port 54321 ssh2",
 		"2026-09-25T02:48:45Z h sshd[1]: Postponed keyboard-interactive for alice from 192.0.2.10 port 54321 ssh2",
+		"2026-09-25T02:48:45Z h sshd[1]: Connection closed by user alice 192.0.2.10 port 54321 [preauth]",
+		"2026-09-25T02:48:45Z h sshd[1]: Connection reset by user alice 192.0.2.10 port 54321 [preauth]",
+		"Jan 22 10:15:30 h sshd[1]: Accepted password for admin from 192.0.2.5 port 42suffix",
+		"Jan 22 10:15:30 h sshd[1]: Accepted password for admin from 192.0.2.5 port 42:evil",
+		"Jan 22 10:15:30 h sshd[1]: Failed password for admin from 192.0.2.5 port 42suffix",
+		"Jan 22 10:15:30 h sshd[1]: Failed password for admin from 192.0.2.5 port 42:evil",
+		"Jan 22 10:15:30 h sshd[1]: Invalid user carol from 192.0.2.5 port 42suffix",
 		"2026-09-25T02:48:45Z h sshd[1]: pam_unix(sshd:session): session opened for user root(uid=0) by root(uid=0)",
 		"Jan 22 10:15:30 h sudo[1]: Accepted password for admin from 192.0.2.5 port 54321 ssh2",
 		"Jan 22 10:15:30 h sshd[1]: Accepted password for admin from not-an-ip port 54321",

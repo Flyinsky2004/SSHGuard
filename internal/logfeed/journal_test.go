@@ -3,12 +3,25 @@ package logfeed
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestStoppedErrorIsRecognizable(t *testing.T) {
+	if !errors.Is(stoppedError(nil), ErrSourceStopped) {
+		t.Fatal("clean termination is not recognizable as ErrSourceStopped")
+	}
+	if !errors.Is(stoppedError(io.ErrUnexpectedEOF), ErrSourceStopped) {
+		t.Fatal("termination with cause is not recognizable as ErrSourceStopped")
+	}
+	if errors.Is(io.ErrUnexpectedEOF, ErrSourceStopped) {
+		t.Fatal("ordinary error must not match ErrSourceStopped")
+	}
+}
 
 func TestParseJournalJSON(t *testing.T) {
 	line := []byte(`{"MESSAGE":"Accepted publickey for alice from 192.0.2.10 port 54321 ssh2: ED25519 SHA256:abc","SYSLOG_IDENTIFIER":"sshd-session","_PID":"14193","_HOSTNAME":"host1","__REALTIME_TIMESTAMP":"1758758925511991"}`)

@@ -18,6 +18,19 @@ import (
 // discarded (journal) or split (file) instead of growing memory without limit.
 const maxLineBytes = 1 << 20
 
+// ErrSourceStopped marks a log source that terminated for any reason other
+// than context cancellation. Callers can test reports with errors.Is.
+var ErrSourceStopped = errors.New("logfeed: log source stopped")
+
+// stoppedError wraps a termination cause so errors.Is(err, ErrSourceStopped)
+// holds. Ordinary per-record decoding errors are reported unwrapped.
+func stoppedError(err error) error {
+	if err == nil {
+		return ErrSourceStopped
+	}
+	return fmt.Errorf("%w: %w", ErrSourceStopped, err)
+}
+
 // Record is one log entry. Text-file events carry Line only. journald events
 // carry the decoded metadata fields instead.
 type Record struct {
@@ -32,8 +45,10 @@ type Record struct {
 // StartFile follows path using nxadm/tail, starting at the current end of the
 // file so no historical lines are replayed. It returns an error synchronously
 // when the file is not currently readable; errors encountered while running are
-// delivered to report. Normal rotation (rename/recreate) and truncation are
-// handled by tail's ReOpen support. The caller owns concurrency across sources.
+// delivered to report. A source that stops for any reason other than context
+// cancellation is reported wrapped so errors.Is(err, ErrSourceStopped) holds.
+// Normal rotation (rename/recreate) and truncation are handled by tail's
+// ReOpen support. The caller owns concurrency across sources.
 func StartFile(ctx context.Context, path string, emit func(Record), report func(error)) error {
 	if emit == nil || report == nil {
 		return errors.New("logfeed: emit and report must not be nil")
@@ -66,11 +81,12 @@ func StartFile(ctx context.Context, path string, emit func(Record), report func(
 			case line, ok := <-t.Lines:
 				if !ok {
 					if ctx.Err() == nil {
-						report(errors.New("logfeed: tail stopped unexpectedly"))
+						report(stoppedError(t.Err()))
 					}
 					return
 				}
 				if line.Err != nil {
+					// A per-line error is ordinary; the source is still running.
 					if ctx.Err() == nil {
 						report(line.Err)
 					}

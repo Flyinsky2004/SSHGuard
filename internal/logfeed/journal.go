@@ -26,8 +26,9 @@ var errJournalLineTooLong = errors.New("logfeed: journal line exceeds size limit
 // The machine may not have journalctl at all, in which case an error is
 // returned synchronously. Once the process has started this function returns
 // nil and the remaining work runs in the background: the process is terminated
-// when ctx is cancelled, and an unexpected exit is reported through report.
-// Report errors never include the original log line or raw stderr content.
+// when ctx is cancelled, and any other termination (including a clean exit) is
+// reported wrapped so errors.Is(err, ErrSourceStopped) holds. Report errors
+// never include the original log line or raw stderr content.
 func StartJournal(ctx context.Context, filters []string, emit func(Record), report func(error)) error {
 	if emit == nil || report == nil {
 		return errors.New("logfeed: emit and report must not be nil")
@@ -61,16 +62,25 @@ func StartJournal(ctx context.Context, filters []string, emit func(Record), repo
 
 	go func() {
 		scanErr := scanJournal(stdout, emit, report)
+		if scanErr != nil {
+			// Stop the process first so Wait cannot block on a still-running
+			// journalctl after the read side failed.
+			_ = cmd.Process.Kill()
+		}
 		waitErr := cmd.Wait()
 		if ctx.Err() != nil {
 			return // normal shutdown through context cancellation
 		}
-		if scanErr != nil {
-			report(scanErr)
-			return
-		}
-		if waitErr != nil {
-			report(fmt.Errorf("logfeed: journalctl exited unexpectedly: %w", waitErr))
+		// Any other termination, including a clean exit 0, means the source
+		// is gone. Malformed JSON and oversized lines are ordinary reports
+		// emitted by scanJournal and do not reach this point.
+		switch {
+		case scanErr != nil:
+			report(stoppedError(scanErr))
+		case waitErr != nil:
+			report(stoppedError(waitErr))
+		default:
+			report(stoppedError(nil))
 		}
 	}()
 
