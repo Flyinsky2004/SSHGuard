@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-RELEASE_VERSION="v0.0.2"
+RELEASE_VERSION="v0.0.3"
 RELEASE_BASE="https://github.com/Flyinsky2004/SSHGuard/releases/download/$RELEASE_VERSION"
 INSTALL_DIR="/opt/SSHGuard"
 ENV_FILE="/etc/sshguard/env"
@@ -31,7 +31,7 @@ usage() {
 
 默认检测旧安装并升级；未安装时进入交互式安装。
 --update 仅更新已有安装，保留 Telegram 配置和原有运行模式；缺失凭据时从终端补录。
---binary 使用本地 v0.0.2 二进制文件，供发布前或离线安装使用。
+--binary 使用本地 v0.0.3 二进制文件，供发布前或离线安装使用。
 EOF
 }
 
@@ -52,7 +52,7 @@ parse_args() {
 
 check_platform() {
     [[ $EUID -eq 0 ]] || die "请以 root 身份运行"
-    [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die "v0.0.2 预编译文件仅支持 Linux amd64"
+    [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die "v0.0.3 预编译文件仅支持 Linux amd64"
     command -v systemctl >/dev/null || die "未找到 systemctl"
     if [[ -z $LOCAL_BINARY ]]; then
         command -v curl >/dev/null || die "未找到 curl"
@@ -225,7 +225,7 @@ stage_binary() {
         cp "$LOCAL_BINARY" "$STAGING_DIR/sshguard"
     else
         info "下载 $RELEASE_VERSION 二进制文件与校验和"
-        curl -fsSL --retry 3 -o "$STAGING_DIR/sshguard" "$RELEASE_BASE/sshguard" || die "二进制文件下载失败；请确认 v0.0.2 已发布"
+        curl -fsSL --retry 3 -o "$STAGING_DIR/sshguard" "$RELEASE_BASE/sshguard" || die "二进制文件下载失败；请确认 v0.0.3 已发布"
         curl -fsSL --retry 3 -o "$STAGING_DIR/checksums.txt" "$RELEASE_BASE/checksums.txt" || die "校验和下载失败"
         awk '$2 == "sshguard" && length($1) == 64 { print }' "$STAGING_DIR/checksums.txt" > "$STAGING_DIR/sshguard.sha256"
         [[ $(wc -l < "$STAGING_DIR/sshguard.sha256") -eq 1 ]] || die "checksums.txt 缺少唯一的 sshguard 校验和"

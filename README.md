@@ -12,7 +12,7 @@ SSHGuard 在本机观察 SSH、Fail2ban 与管理员指定的配置文件，通�
 
 默认保持已有安装原先的通知体验：失败告警、本地状态、退出通知、文件观察和 Fail2ban 观察都需要显式启用。
 
-**源码功能与发布资产的区别：** 本仓库源码包含上述新增集成能力；`install.sh` 目前仍指向现有 `v0.0.2` release 标签，通过安装脚本下载的二进制不包含本分支新增功能。只有从本分支源码构建，或发布包含这些改动的新版本并同步更新安装脚本后，安装出的程序才会具备这些能力。
+**源码功能与发布资产的区别：** 上述功能来自本仓库源码；`install.sh` 指向 `v0.0.3` release 标签，该版本包含这些功能。安装脚本下载的二进制与 `v0.0.3` 校验和一致。
 
 ## 安装与更新
 
@@ -22,7 +22,7 @@ SSHGuard 在本机观察 SSH、Fail2ban 与管理员指定的配置文件，通�
 curl -fsSL https://raw.githubusercontent.com/Flyinsky2004/SSHGuard/main/install.sh | sudo bash
 ```
 
-安装脚本会检测 `/opt/SSHGuard/sshguard`、systemd 服务以及新旧环境文件。已有安装会自动更新到 v0.0.2，并保留 Telegram 凭据及运行模式；旧配置中的 `SSHGUARD_TOKEN`、`SSHGUARD_CHAT_ID` 和 `SSHGUARD_LOG` 会转换为新版变量，`SSHGUARD_ALIAS` 会保留。如果旧配置确实缺少凭据，更新时会在终端提示补录。首次安装进入交互式配置。旧版 `/etc/sshguard.env` 会迁移到 `/etc/sshguard/env`。旧版仅支持日志模式，因此迁移时继续使用日志模式，不需要改动 PAM 配置。
+安装脚本会检测 `/opt/SSHGuard/sshguard`、systemd 服务以及新旧环境文件。已有安装会自动更新到 v0.0.3，并保留 Telegram 凭据及运行模式；旧配置中的 `SSHGUARD_TOKEN`、`SSHGUARD_CHAT_ID` 和 `SSHGUARD_LOG` 会转换为新版变量，`SSHGUARD_ALIAS` 会保留。如果旧配置确实缺少凭据，更新时会在终端提示补录。首次安装进入交互式配置。旧版 `/etc/sshguard.env` 会迁移到 `/etc/sshguard/env`。旧版仅支持日志模式，因此迁移时继续使用日志模式，不需要改动 PAM 配置。
 
 更新不会清空已有的其他环境变量。服务单元使用 `StateDirectory=sshguard` 与 `StateDirectoryMode=0700`，因此本地状态可以写入 `/var/lib/sshguard`，同时保持 `ProtectSystem=strict`。安装器不会无条件扩大 systemd 的读取权限。
 
@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/Flyinsky2004/SSHGuard/main/install.
 sudo bash install.sh --update --binary /path/to/sshguard
 ```
 
-安装脚本从 `v0.0.2` release 下载 `sshguard` 和 `checksums.txt`，校验 SHA-256 和二进制版本之后才替换程序。更新时会备份已有二进制、配置和服务单元；服务启动失败时尝试恢复。**只有发布实际标签 `v0.0.2` 并上传这两个资产后，远程下载才可用。**将 release 标题改为 v0.0.2 而继续使用旧标签 `main` 不会生成脚本所用的下载地址。
+安装脚本从 `v0.0.3` release 下载 `sshguard` 和 `checksums.txt`，校验 SHA-256 和二进制版本之后才替换程序。更新时会备份已有二进制、配置和服务单元；服务启动失败时尝试恢复。**只有发布实际标签 `v0.0.3` 并上传这两个资产后，远程下载才可用。**将 release 标题改为 v0.0.3 而继续使用旧标签 `main` 不会生成脚本所用的下载地址。
 
 ## 运行模式与认证日志源
 
@@ -164,18 +164,18 @@ journalctl -u sshguard -f
 
 通知通过有界队列异步发送。Telegram 响应慢时不会阻塞 PAM helper、日志观察或其他本地组件；队列满时丢弃新消息并记录过载，关闭时先停止来源、再排空队列，避免向已关闭的通道发送。上线/下线消息与既有登录通知路径保持不变。
 
-## 构建和发布 v0.0.2
+## 构建和发布 v0.0.3
 
 使用 Go 1.27.3 构建 Linux amd64 静态文件：
 
 ```bash
-mkdir -p dist/v0.0.2
+mkdir -p dist/v0.0.3
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false \
-  -ldflags='-s -w -X main.version=v0.0.2' -o dist/v0.0.2/sshguard .
-(cd dist/v0.0.2 && sha256sum sshguard > checksums.txt)
+  -ldflags='-s -w -X main.version=v0.0.3' -o dist/v0.0.3/sshguard .
+(cd dist/v0.0.3 && sha256sum sshguard > checksums.txt)
 ```
 
-将 `dist/v0.0.2/sshguard` 和 `dist/v0.0.2/checksums.txt` 作为 **`v0.0.2` 标签**的 release 资产发布。仓库现有 GitHub Actions 在推送 `v*` 标签时也会构建并附加同名资产；手动上传时请让校验和与所上传二进制来自同一次构建。
+将 `dist/v0.0.3/sshguard` 和 `dist/v0.0.3/checksums.txt` 作为 **`v0.0.3` 标签**的 release 资产发布。仓库现有 GitHub Actions 在推送 `v*` 标签时也会构建并附加同名资产；手动上传时请让校验和与所上传二进制来自同一次构建。
 
 ## 旧部署文件
 

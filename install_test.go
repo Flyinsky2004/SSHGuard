@@ -59,8 +59,8 @@ func TestInstallerChecksLocalBinaryVersion(t *testing.T) {
 		version string
 		wantOK  bool
 	}{
-		{version: "v0.0.2", wantOK: true},
-		{version: "v0.0.1", wantOK: false},
+		{version: "v0.0.3", wantOK: true},
+		{version: "v0.0.2", wantOK: false},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			binary := filepath.Join(t.TempDir(), "sshguard")
