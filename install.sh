@@ -329,6 +329,8 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
+StateDirectory=sshguard
+StateDirectoryMode=0700
 ReadWritePaths=/run
 
 [Install]
