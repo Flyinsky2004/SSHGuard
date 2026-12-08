@@ -53,7 +53,7 @@ type daemon struct {
 }
 
 const (
-	pendingInvalidTTL  = 2 * time.Second
+	pendingInvalidTTL  = 5 * time.Second // Matches the authpolicy invalid-user pairing window.
 	maxPendingInvalid  = 256
 	pendingInvalidTick = 500 * time.Millisecond
 )
